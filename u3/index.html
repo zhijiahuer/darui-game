@@ -387,7 +387,7 @@ function showScreen(id){
 }
 
 /* ================= 存档 ================= */
-const SAVE_KEY='wordAdventure_u6_v1';
+const SAVE_KEY='wordAdventure_u3_v1';
 function defaultState(){return{stars:0,unlocked:0,best:{},start:Date.now()};}
 let state;
 function load(){
@@ -410,7 +410,7 @@ function renderHome(){
     + `<span class="plantag">☕ 休息复习 ${REST_TIME}</span>`;
   const list=$('islandList');
   list.innerHTML=STAGES.map((s,i)=>{
-    const locked=i>state.unlocked;
+    const locked=false; // 所有小岛都可自由选择
     const done=state.best[i]!=null;
     const stars=state.best[i]||0;
     return `<button class="island ${locked?'locked':''} ${done?'done':''}" data-i="${i}" ${locked?'disabled':''}>
