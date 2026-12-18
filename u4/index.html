@@ -231,6 +231,11 @@
     .opt{font-size:15px; padding:14px 6px;}
     .flashword{font-size:34px;}
   }
+
+  /* ==== 错题重做 ==== */
+  .skiprow{text-align:center; margin-top:14px;}
+  .skipbtn{font-size:13px; font-weight:700; color:#8a9ab0; background:transparent; border:1.5px dashed #c3d2e0; border-radius:999px; padding:7px 16px; cursor:pointer; -webkit-tap-highlight-color:transparent;}
+  .skipbtn:active{transform:scale(.97);}
 </style>
 </head>
 <body>
@@ -454,7 +459,7 @@ function feedback(text,ok){
   const el=$('feedback'); if(!el)return;
   el.textContent=text; el.className='feedback '+(ok?'ok':'no');
 }
-function finishStage(total,correct){
+function finishStage(total,correct,redone){
   cancelAuto();
   const gained=state.stars-starsBefore;
   const perfect=correct===total;
@@ -468,9 +473,9 @@ function finishStage(total,correct){
   $('resultCard').innerHTML=`
     <div class="resultemoji">${perfect?'🏆':'🎉'}</div>
     <div class="resulth">${stageIndex===STAGES.length-1?'🎉 大睿闯关成功！':(perfect?'太厉害了，全对！':'闯关成功！')}</div>
-    <div class="resultsub">${STAGES[stageIndex].name} 通关 · ${perfect?'完美表现':'继续加油，会更棒！'}</div>
+    <div class="resultsub">${STAGES[stageIndex].name} 通关 · ${perfect?'完美表现':(redone?'错题重做全部完成，真棒！':'继续加油，会更棒！')}</div>
     <div class="resultstats">
-      <div class="rstat"><b>${correct}/${total}</b><span>答对题数</span></div>
+      <div class="rstat"><b>${correct}/${total}</b><span>${redone?'一次答对':'答对题数'}</span></div>
       <div class="rstat"><b>+${stars}</b><span>本关获得⭐</span></div>
       <div class="rstat"><b>${state.stars}</b><span>星星总数</span></div>
     </div>
@@ -528,18 +533,31 @@ function learnGame(){
 }
 
 /* ================= 关卡2：配对岛 ================= */
+const MAX_REDO_ROUNDS = 3;
+function skipBtnHtml(){
+  return '<div class="skiprow"><button class="skipbtn" id="skipBtn">先跳过，最后再做 →</button></div>';
+}
 function matchGame(){
   const all=shuffle(WORDS);
+  const baseRounds=Math.ceil(all.length/7);
   const rounds=[]; for(let r=0;r<all.length;r+=7) rounds.push(all.slice(r,r+7));
-  let round=0,correct=0;
+  const total=all.length;
+  let round=0,correct=0,extra=0,missed=[];
   const startRound=()=>{
-    if(round>=rounds.length){finishStage(WORDS.length,correct);return;}
+    if(round>=rounds.length){
+      if(missed.length && extra<MAX_REDO_ROUNDS){
+        const seen={};
+        const again=missed.filter(w=>{ if(seen[w.en])return false; seen[w.en]=1; return true; });
+        missed=[]; extra++; rounds.push(again);
+      }else{ finishStage(total,correct,extra>0); return; }
+    }
     const ws=rounds[round];
+    const isRedo=round>=baseRounds;
     let cards=[];
-    ws.forEach((w,p)=>{cards.push({t:w.en,type:'en',pair:p});cards.push({t:w.zh,type:'zh',pair:p});});
+    ws.forEach((w,p)=>{cards.push({t:w.en,type:'en',pair:p,w});cards.push({t:w.zh,type:'zh',pair:p,w});});
     cards=shuffle(cards);
     let sel=[],matched=0;
-    $('gameBody').innerHTML=`<div class="qhead">第 ${round+1}/${rounds.length} 组 · 点一个英文，再点它的中文朋友</div><div class="matchgrid" id="grid"></div><div class="feedback" id="feedback"></div>`;
+    $('gameBody').innerHTML=`<div class="qhead">${isRedo?'🔁 错题重做 · 刚才配错的词再配一遍':`第 ${round+1}/${baseRounds} 组 · 点一个英文，再点它的中文朋友`}</div><div class="matchgrid" id="grid"></div><div class="feedback" id="feedback"></div>`;
     const grid=$('grid');
     cards.forEach(c=>{
       const b=document.createElement('button');
@@ -550,13 +568,14 @@ function matchGame(){
         if(sel.length===2){
           const [a,d]=sel;
           if(a.c.pair===d.c.pair&&a.c.type!==d.c.type){
-            sfx('correct'); correct++; matched++; addStars(1);
+            sfx('correct'); if(!isRedo){ correct++; } matched++; addStars(1);
             speak(a.c.type==='en'?a.c.t:d.c.t);
             setTimeout(()=>{a.b.classList.add('done');d.b.classList.add('done');a.b.classList.remove('ok');d.b.classList.remove('ok');},260);
             feedback('配对成功！⭐',true); sel=[];
             if(matched===ws.length){ round++; setTimeout(startRound,850); }
           }else{
-            sfx('wrong'); feedback('不是一对，再找找～',false);
+            sfx('wrong'); feedback('不是一对，再找找～（配错的词最后会再考你一次）',false);
+            missed.push(a.c.w, d.c.w);
             a.b.classList.add('bad'); d.b.classList.add('bad');
             setTimeout(()=>{a.b.classList.remove('ok','bad');d.b.classList.remove('ok','bad');},600);
             sel=[];
@@ -571,24 +590,32 @@ function matchGame(){
 
 /* ================= 关卡3：听力岛 ================= */
 function listenGame(){
-  const qs=shuffle(WORDS); let i=0,correct=0;
+  const total=WORDS.length;
+  let queue=shuffle(WORDS), i=0, correct=0, round=0, redo=[];
+  const advance=()=>{
+    i++;
+    if(i<queue.length){ render(); return; }
+    if(redo.length && round<MAX_REDO_ROUNDS){ round++; queue=redo; redo=[]; i=0; render(); return; }
+    finishStage(total, correct, round>0);
+  };
   const render=()=>{
-    if(i>=qs.length){finishStage(qs.length,correct);return;}
-    const w=qs[i]; setProgress(i+1,qs.length);
-    $('gameBody').innerHTML=`<div class="qhead">第 ${i+1}/${qs.length} 题 · 听一听，选出中文意思</div>
+    const w=queue[i];
+    setProgress(i+1,queue.length);
+    let locked=false;
+    $('gameBody').innerHTML=`<div class="qhead">${round>0?'🔁 错题重做 · ':''}第 ${i+1}/${queue.length} 题 · 听一听，选出中文意思</div>
       <div class="listenbox"><button class="bigspeak" id="big">🔊</button><div class="hint">点喇叭可以再听一遍</div></div>
-      <div class="options" id="opts"></div><div class="feedback" id="feedback"></div>`;
+      <div class="options" id="opts"></div><div class="feedback" id="feedback"></div>${skipBtnHtml()}`;
     $('big').onclick=()=>speak(w.en);
     setTimeout(()=>speak(w.en),350);
+    if($('skipBtn')) $('skipBtn').onclick=()=>{ if(locked)return; locked=true; sfx('click'); redo.push(w); feedback('已跳过，最后再做这道题 →',false); setTimeout(advance,400); };
     const opts=shuffle([w.zh,...pickOthers(w,3,'zh')]);
     opts.forEach(o=>{
       const b=document.createElement('button'); b.className='opt'; b.textContent=o;
       b.onclick=()=>{
-        if($('opts').classList.contains('locked'))return;
-        $('opts').classList.add('locked');
-        if(o===w.zh){b.classList.add('right');sfx('correct');correct++;addStars(1);feedback('答对啦！⭐ '+w.en,true);}
-        else{b.classList.add('wrong');sfx('wrong');feedback('正确答案：'+w.zh+'（'+w.en+'）',false);}
-        setTimeout(()=>{i++;render();},o===w.zh?950:1600);
+        if(locked)return; locked=true;
+        if(o===w.zh){b.classList.add('right');sfx('correct');if(round===0)correct++;addStars(1);feedback('答对啦！⭐ '+w.en,true);}
+        else{b.classList.add('wrong');sfx('wrong');redo.push(w);feedback('正确答案：'+w.zh+'（'+w.en+'），这题最后再做一遍',false);}
+        setTimeout(advance,o===w.zh?950:1600);
       };
       $('opts').appendChild(b);
     });
@@ -597,34 +624,46 @@ function listenGame(){
 }
 
 /* ================= 关卡4：闪电岛 ================= */
+let flashTok=null;
 function flashGame(){
-  const qs=shuffle(WORDS); let i=0,correct=0;
+  const total=WORDS.length;
+  let queue=shuffle(WORDS), i=0, correct=0, round=0, redo=[];
+  const advance=()=>{
+    i++;
+    if(i<queue.length){ render(); return; }
+    if(redo.length && round<MAX_REDO_ROUNDS){ round++; queue=redo; redo=[]; i=0; render(); return; }
+    finishStage(total, correct, round>0);
+  };
   const render=()=>{
-    if(i>=qs.length){finishStage(qs.length,correct);return;}
-    const w=qs[i]; setProgress(i+1,qs.length);
-    $('gameBody').innerHTML=`<div class="qhead">第 ${i+1}/${qs.length} 题 · 记住闪过的单词！</div>
+    const w=queue[i];
+    const tok={};
+    flashTok=tok;
+    setProgress(i+1,queue.length);
+    let locked=false;
+    $('gameBody').innerHTML=`<div class="qhead">${round>0?'🔁 错题重做 · ':''}第 ${i+1}/${queue.length} 题 · 记住闪过的单词！</div>
       <div class="flashbox" id="flashbox">
         <div class="flashword">${w.en}</div>
         <div class="flashbar"><div id="flashFill"></div></div>
       </div>
       <div class="options" id="opts" style="display:none"></div>
-      <div class="feedback" id="feedback"></div>`;
+      <div class="feedback" id="feedback"></div>${skipBtnHtml()}`;
     speak(w.en);
     const fill=$('flashFill');
     requestAnimationFrame(()=>{fill.style.transition='width 1.5s linear';fill.style.width='0%';});
+    if($('skipBtn')) $('skipBtn').onclick=()=>{ if(locked)return; locked=true; sfx('click'); redo.push(w); feedback('已跳过，最后再做这道题 →',false); setTimeout(advance,400); };
     setTimeout(()=>{
-      const box=$('flashbox'); if(!box)return;
+      if(flashTok!==tok) return;
+      const box=$('flashbox'); if(!box||locked)return;
       box.innerHTML='<div class="flashgone">🙈 藏起来啦！它是什么意思？</div>';
       const opts=shuffle([w.zh,...pickOthers(w,3,'zh')]);
       const c=$('opts'); c.style.display='grid';
       opts.forEach(o=>{
         const b=document.createElement('button'); b.className='opt'; b.textContent=o;
         b.onclick=()=>{
-          if(c.classList.contains('locked'))return;
-          c.classList.add('locked');
-          if(o===w.zh){b.classList.add('right');sfx('correct');correct++;addStars(1);feedback('记得真牢！⭐ '+w.en,true);}
-          else{b.classList.add('wrong');sfx('wrong');feedback('是 '+w.zh+'（'+w.en+'）哦',false);}
-          setTimeout(()=>{i++;render();},o===w.zh?900:1500);
+          if(locked)return; locked=true;
+          if(o===w.zh){b.classList.add('right');sfx('correct');if(round===0)correct++;addStars(1);feedback('记得真牢！⭐ '+w.en,true);}
+          else{b.classList.add('wrong');sfx('wrong');redo.push(w);feedback('是 '+w.zh+'（'+w.en+'）哦，这题最后再做一遍',false);}
+          setTimeout(advance,o===w.zh?900:1500);
         };
         c.appendChild(b);
       });
@@ -635,13 +674,20 @@ function flashGame(){
 
 /* ================= 关卡5：拼写岛 ================= */
 function spellGame(){
-  const qs=shuffle(WORDS); let i=0,correct=0;
+  const total=WORDS.length;
+  let queue=shuffle(WORDS), i=0, correct=0, round=0, redo=[];
+  const advance=()=>{
+    i++;
+    if(i<queue.length){ render(); return; }
+    if(redo.length && round<MAX_REDO_ROUNDS){ round++; queue=redo; redo=[]; i=0; render(); return; }
+    finishStage(total, correct, round>0);
+  };
   const render=()=>{
-    if(i>=qs.length){finishStage(qs.length,correct);return;}
-    const w=qs[i]; setProgress(i+1,qs.length);
+    const w=queue[i];
+    setProgress(i+1,queue.length);
     const letters=shuffle(w.en.split(''));
-    let typed='', order=[], tries=0;
-    $('gameBody').innerHTML=`<div class="qhead">第 ${i+1}/${qs.length} 题 · 点字母，拼出单词</div>
+    let typed='', order=[], tries=0, done=false;
+    $('gameBody').innerHTML=`<div class="qhead">${round>0?'🔁 错题重做 · ':''}第 ${i+1}/${queue.length} 题 · 点字母，拼出单词</div>
       <div class="spellbox">
         <div class="spellemoji">${w.emoji}</div>
         <div class="spellzh">${w.zh}</div>
@@ -652,27 +698,31 @@ function spellGame(){
           <button class="btn ghost" id="hint">💡 提示</button>
           <button class="btn green" id="check">检查 ✓</button>
         </div>
-      </div><div class="feedback" id="feedback"></div>`;
+      </div><div class="feedback" id="feedback"></div>${skipBtnHtml()}`;
     const row=$('row');
     const refresh=()=>{ $('typed').textContent=w.en.split('').map((_,k)=>typed[k]||'_').join(' '); };
     refresh();
     letters.forEach(ch=>{
       const b=document.createElement('button'); b.className='lbtn'; b.textContent=ch;
-      b.onclick=()=>{if(b.disabled)return;b.disabled=true;order.push({b,ch});typed+=ch;refresh();sfx('click');};
+      b.onclick=()=>{if(b.disabled||done)return;b.disabled=true;order.push({b,ch});typed+=ch;refresh();sfx('click');};
       row.appendChild(b);
     });
-    $('undo').onclick=()=>{if(!order.length)return;const o=order.pop();typed=typed.slice(0,-1);o.b.disabled=false;refresh();sfx('click');};
-    $('hint').onclick=()=>{sfx('click');feedback('提示：第一个字母是 "'+w.en[0]+'"',true);speak(w.en);};
+    $('undo').onclick=()=>{if(done||!order.length)return;const o=order.pop();typed=typed.slice(0,-1);o.b.disabled=false;refresh();sfx('click');};
+    $('hint').onclick=()=>{if(done)return;sfx('click');feedback('提示：第一个字母是 "'+w.en[0]+'"',true);speak(w.en);};
+    if($('skipBtn')) $('skipBtn').onclick=()=>{ if(done)return; done=true; sfx('click'); redo.push(w); feedback('已跳过，最后再做这道题 →',false); setTimeout(advance,450); };
     $('check').onclick=()=>{
+      if(done)return;
       sfx('click');
       if(!typed){feedback('先点字母拼一拼哦～',false);return;}
       if(typed===w.en){
+        done=true;
         sfx('correct');
-        if(tries===0){correct++;addStars(1);}
+        if(tries===0 && round===0){correct++;addStars(1);}
+        if(tries>0) redo.push(w);
         feedback('拼对啦！⭐ '+w.en,true); speak(w.en);
-        setTimeout(()=>{i++;render();},1000);
+        setTimeout(advance,1000);
       }else{
-        sfx('wrong'); tries++; feedback('不太对，再试一次！',false);
+        sfx('wrong'); tries++; feedback('不太对，再试一次！（这个单词最后会再考你一遍）',false);
         order.forEach(o=>o.b.disabled=false); order=[]; typed=''; refresh();
       }
     };
@@ -682,29 +732,36 @@ function spellGame(){
 
 /* ================= 关卡6：挑战岛 ================= */
 function bossGame(){
-  const qs=shuffle(WORDS).slice(0,15); let i=0,correct=0;
+  const total=Math.min(15, WORDS.length);
+  let queue=shuffle(WORDS).slice(0,15), i=0, correct=0, round=0, redo=[];
+  const advance=()=>{
+    i++;
+    if(i<queue.length){ render(); return; }
+    if(redo.length && round<MAX_REDO_ROUNDS){ round++; queue=redo; redo=[]; i=0; render(); return; }
+    finishStage(total, correct, round>0);
+  };
   const render=()=>{
-    if(i>=qs.length){finishStage(qs.length,correct);return;}
-    const w=qs[i];
-    const hpPct=Math.round((qs.length-i)/qs.length*100);
+    const w=queue[i];
+    const hpPct=Math.round((queue.length-i)/queue.length*100);
     const types=['zh2en','en2zh','listen','spell'];
     const type=types[i%types.length];
-    setProgress(i+1,qs.length);
+    let done=false;
+    setProgress(i+1,queue.length);
     let head='', extra='', opts=[], answer='';
     if(type==='zh2en'){
-      head=`第 ${i+1}/${qs.length} 题 · 看中文，选英文`;
+      head=`第 ${i+1}/${queue.length} 题 · 看中文，选英文`;
       extra=`<div class="listenbox"><div style="font-size:52px">${w.emoji}</div><div style="font-size:22px;font-weight:800">${w.zh}</div></div>`;
       opts=shuffle([w.en,...pickOthers(w,3,'en')]); answer=w.en;
     }else if(type==='en2zh'){
-      head=`第 ${i+1}/${qs.length} 题 · 看英文，选中文`;
+      head=`第 ${i+1}/${queue.length} 题 · 看英文，选中文`;
       extra=`<div class="listenbox"><div style="font-size:40px;font-weight:800;color:#4aa8ff">${w.en}</div><button class="speakbtn" id="miniSpeak">🔊 听发音</button></div>`;
       opts=shuffle([w.zh,...pickOthers(w,3,'zh')]); answer=w.zh;
     }else if(type==='listen'){
-      head=`第 ${i+1}/${qs.length} 题 · 听发音，选中文`;
+      head=`第 ${i+1}/${queue.length} 题 · 听发音，选中文`;
       extra=`<div class="listenbox"><button class="bigspeak" id="bossSpeak">🔊</button><div class="hint">点喇叭再听一遍</div></div>`;
       opts=shuffle([w.zh,...pickOthers(w,3,'zh')]); answer=w.zh;
     }else{
-      head=`第 ${i+1}/${qs.length} 题 · 看中文，拼英文（点字母）`;
+      head=`第 ${i+1}/${queue.length} 题 · 看中文，拼英文（点字母）`;
       const letters=shuffle(w.en.split(''));
       extra=`<div class="spellbox">
         <div class="spellemoji">${w.emoji}</div>
@@ -713,31 +770,34 @@ function bossGame(){
         <div class="letterrow" id="brow"></div>
       </div>`;
     }
+    if(round>0) head = '🔁 错题重做 · ' + head;
     $('gameBody').innerHTML=`
       <div class="bossbox">
         <div class="bossface" id="bossFace">👾</div>
-        <div style="font-size:13px;color:#9a7fb5;font-weight:700">单词怪兽 · 还剩 ${qs.length-i} 滴血</div>
+        <div style="font-size:13px;color:#9a7fb5;font-weight:700">单词怪兽 · 还剩 ${queue.length-i} 滴血</div>
         <div class="bosshp"><div id="bosshpFill" style="width:${hpPct}%"></div></div>
       </div>
       <div class="qhead">${head}</div>${extra}
       ${type!=='spell'?'<div class="options" id="opts"></div>':''}
       <div class="feedback" id="feedback"></div>
-      ${type==='spell'?'<div style="text-align:center;margin-top:12px"><button class="btn green" id="bCheck">检查 ✓</button></div>':''}`;
+      ${type==='spell'?'<div style="text-align:center;margin-top:12px"><button class="btn green" id="bCheck">检查 ✓</button></div>':''}
+      ${skipBtnHtml()}`;
     if(type==='listen'){setTimeout(()=>speak(w.en),300); $('bossSpeak').onclick=()=>speak(w.en);}
     if(type==='en2zh') $('miniSpeak').onclick=()=>speak(w.en);
+    if($('skipBtn')) $('skipBtn').onclick=()=>{ if(done)return; done=true; sfx('click'); redo.push(w); feedback('已跳过，最后再来打这只怪兽 →',false); setTimeout(advance,450); };
     const after=(ok)=>{
+      done=true;
       const face=$('bossFace'); if(face) face.classList.add('hit');
-      if(ok){correct++;addStars(1);}
-      setTimeout(()=>{i++;render();},ok?950:1600);
+      if(ok){ if(round===0)correct++; addStars(1); }
+      setTimeout(advance,ok?950:1600);
     };
     if(type!=='spell'){
       opts.forEach(o=>{
         const b=document.createElement('button'); b.className='opt'; b.textContent=o;
         b.onclick=()=>{
-          if($('opts').classList.contains('locked'))return;
-          $('opts').classList.add('locked');
+          if(done)return;
           if(o===answer){b.classList.add('right');sfx('correct');feedback('击中怪兽！⭐',true);speak(w.en);after(true);}
-          else{b.classList.add('wrong');sfx('wrong');feedback('怪兽躲开了！答案：'+answer,false);after(false);}
+          else{b.classList.add('wrong');sfx('wrong');redo.push(w);feedback('怪兽躲开了！答案：'+answer+'，这题最后再来一次',false);after(false);}
         };
         $('opts').appendChild(b);
       });
@@ -748,12 +808,13 @@ function bossGame(){
       refresh();
       shuffle(w.en.split('')).forEach(ch=>{
         const b=document.createElement('button'); b.className='lbtn'; b.textContent=ch;
-        b.onclick=()=>{if(b.disabled)return;b.disabled=true;order.push({b,ch});typed+=ch;refresh();sfx('click');};
+        b.onclick=()=>{if(b.disabled||done)return;b.disabled=true;order.push({b,ch});typed+=ch;refresh();sfx('click');};
         row.appendChild(b);
       });
       $('bCheck').onclick=()=>{
+        if(done)return;
         if(typed===w.en){sfx('correct');feedback('击中怪兽！⭐ '+w.en,true);speak(w.en);after(true);}
-        else{sfx('wrong');feedback('拼错了，是 '+w.en,false);order.forEach(o=>o.b.disabled=false);order=[];typed='';refresh();after(false);}
+        else{sfx('wrong');redo.push(w);order.forEach(o=>o.b.disabled=false);order=[];typed='';refresh();feedback('拼错了，是 '+w.en+'，这题最后再来一次',false);after(false);}
       };
     }
   };
